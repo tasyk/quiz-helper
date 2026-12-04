@@ -1,3 +1,22 @@
+const MAX_THINKING_LEVEL = {
+    "gemini-4-carbon": "HIGH",
+    "gemini-4-neon": "XHIGH",
+    "gemini-4-hydrogen": "XHIGH"
+};
+
+function extractAnswer(data) {
+    const parts = data.candidates?.[0]?.content?.parts ?? [];
+    const visible = parts.filter((part) => part.text && !part.thought).map((part) => part.text);
+    if (visible.length) {
+        return visible.join("\n");
+    }
+    const blockReason = data.promptFeedback?.blockReason;
+    if (blockReason) {
+        return `Запит заблоковано: ${blockReason}`;
+    }
+    return "Не вдалося отримати відповідь.";
+}
+
 document.addEventListener('DOMContentLoaded', function() {
     const captureButton = document.getElementById('captureButton');
     const answerArea = document.getElementById('answerArea');
@@ -30,8 +49,15 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     });
     chrome.storage.sync.get("modelUrl", (data) => {
-        if (data.modelUrl) {
-            modelUrl.value = data.modelUrl;            
+        if (!data.modelUrl) {
+            return;
+        }
+        const stored = data.modelUrl;
+        const fromUrl = stored.match(/models\/([^:/?]+)/);
+        const modelId = fromUrl ? fromUrl[1] : stored;
+        const hasOption = [...modelUrl.options].some((option) => option.value === modelId);
+        if (hasOption) {
+            modelUrl.value = modelId;
         }
     });
 
@@ -47,7 +73,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 return response.text();
             })
             .then(text => {
-                geminiApiKey = text.trim(); // Отримуємо текст з файлу та обрізаємо зайві пробіли
+                geminiApiKey = text.replace(/^\uFEFF/, "").trim();
                 if (!geminiApiKey) {
                     throw new Error('API ключ не знайдено у файлі key.txt.');
                 }
@@ -56,7 +82,7 @@ document.addEventListener('DOMContentLoaded', function() {
             })
             .catch(error => {
                 answerArea.textContent = `Помилка завантаження API ключа: ${error.message}`;
-                error('Помилка завантаження API ключа:', error);
+                console.error('Помилка завантаження API ключа:', error);
                 throw error; // Прокидаємо помилку далі, щоб зупинити ініціалізацію
             });
     }
@@ -78,26 +104,32 @@ document.addEventListener('DOMContentLoaded', function() {
                     }
             
                     answerArea.textContent = "Відправка зображення до Gemini...";
-                    //const url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key='
 
-                    //https://generativelanguage.googleapis.com/v1beta/{model=models/*}:streamGenerateContent
+                    const modelId = document.getElementById("modelUrl").value;
+                    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`;
 
-                    var url = document.getElementById("modelUrl").value;
-
-                    fetch(url+geminiApiKey, {
+                    fetch(url, {
                         method: "POST",
-                        headers: { "Content-Type": "application/json" },
+                        headers: {
+                            "Content-Type": "application/json",
+                            "x-goog-api-key": geminiApiKey
+                        },
                         body: JSON.stringify({
                             contents: [{
                                 parts: [{
                                     inline_data: {
-                                        mime_type: "image/png", // Формат зображення
-                                        data: response.imageUrl.split(',')[1] // Видаляємо "data:image/png;base64,"
+                                        mime_type: "image/png",
+                                        data: response.imageUrl.split(',')[1]
                                     }
                                 }, {
                                     text: promptArea.value
                                 }]
-                            }]
+                            }],
+                            generationConfig: {
+                                thinkingConfig: {
+                                    thinkingLevel: MAX_THINKING_LEVEL[modelId] || "HIGH"
+                                }
+                            }
                         })
                     })
                     .then(async res => {
@@ -109,7 +141,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     })
                     .then(data => {
                         if (data.error) throw new Error(data.error.message);
-                        answerArea.textContent = data.candidates?.[0]?.content?.parts?.[0]?.text || "Не вдалося отримати відповідь.";
+                        answerArea.textContent = extractAnswer(data);
                     })
                     .catch(err => {
                         answerArea.textContent = "Помилка Gemini API: " + err.message;
